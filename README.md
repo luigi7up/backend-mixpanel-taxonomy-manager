@@ -1,0 +1,238 @@
+# Mixpanel Schema Analysis & Event Fetching Tools
+
+This repository contains two Python scripts for working with Mixpanel data:
+
+1. **`mixpanel_schema_analyzer.py`** - Analyzes Mixpanel schema data and validates event naming conventions using GPT
+2. **`mixpanel_event_fetcher.py`** - Fetches recent events from Mixpanel using the Query API
+
+## Prerequisites
+
+- Python 3.7+
+- Mixpanel service account credentials
+- OpenAI API key (for schema analyzer)
+
+## Installation
+
+1. **Clone the repository:**
+   ```bash
+   git clone <repository-url>
+   cd mixpanel-schema-checker
+   ```
+
+2. **Install dependencies:**
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+3. **Set up environment variables:**
+   Create a `.env` file in the project root with your credentials:
+   ```bash
+   # Mixpanel credentials
+   MIXPANEL_USERNAME=schema-api-integration-service-account.xxxxxxx.mp-service-account
+   MIXPANEL_PASSWORD=L07EX53vUfWxxxxxxAlcATqsZrvx
+   
+   # OpenAI API key (for schema analyzer)
+   OPENAI_API_KEY=sk-your-openai-api-key-here
+   ```
+
+## Script 1: Mixpanel Schema Analyzer
+
+### Purpose
+The schema analyzer validates Mixpanel event naming conventions and properties using AI-powered validation. It:
+
+- Fetches all schemas from your Mixpanel project
+- Validates event names against governance rules using GPT
+- Checks existance of mandatory/required properties (brand, application, page)
+- Checks the values for the  mandatory/required properties (brand:onecom, zoner... application:websaitebuilder...)
+- Validates property naming conventions (snake_case)
+- Generates comprehensive reports in table format
+- Updates invalid event descriptions in Mixpanel (optional)
+
+### Configuration
+All validation rules are centralized in the `get_validation_config()` function:
+
+- **Required Properties**: `["brand", "application", "page"]`
+- **Valid Property Values**: 
+  - Brand: `["onecom", "zoner", "hostnet"]`
+  - Application: `["website-builder", "storefront", "control-panel"]`
+  - Page: Any value required
+- **Property Naming**: Must follow `snake_case` format
+- **Event Naming**: Title Case, Object + Verb (past tense) structure
+
+### Usage
+```bash
+python3 mixpanel_schema_analyzer.py
+/usr/bin/python3 /Users/luka/projects/mixpanel-schema-checker/mixpanel_schema_analyzer.py
+```
+
+### Output
+The script generates two main reports:
+
+1. **Event Validation Report** - Table showing all events with validation status
+2. **Property Validation Report** - Table showing all properties with naming validation
+
+### Features
+- ✅ AI-powered event name validation using GPT
+- ✅ Comprehensive property validation
+- ✅ Table-formatted reports for easy reading
+- ✅ Configurable validation rules in one place
+- ✅ Automatic schema updates for invalid events (optional)
+
+---
+
+## Script 2: Mixpanel Event Fetcher
+
+### Purpose
+The event fetcher retrieves events that occurred within a specified time range using Mixpanel's Query API. It:
+
+- Fetches events from X days ago until now
+- Uses JQL (Mixpanel Query Language) for efficient data retrieval
+- Returns unique event names that occurred in the time period
+- Configurable project ID and date range
+
+### Usage
+
+#### Basic Usage (Last 24 hours)
+```bash
+python mixpanel_event_fetcher.py
+```
+
+#### Custom Date Range
+```bash
+# Last 7 days
+python mixpanel_event_fetcher.py -d 7
+
+# Last 30 days
+python mixpanel_event_fetcher.py -d 30
+
+# Last 1 day (explicit)
+python mixpanel_event_fetcher.py -d 1
+```
+
+#### Custom Project ID
+```bash
+# Different project with custom days
+python mixpanel_event_fetcher.py -d 7 -p 12345
+
+# Full argument names
+python mixpanel_event_fetcher.py --days 7 --project 12345
+```
+
+### Command Line Arguments
+- `-d, --days`: Number of days to look back (default: 1)
+- `-p, --project`: Mixpanel project ID (default: 3751140)
+
+### Output
+- 📅 Date range being queried
+- 📊 List of unique events found
+- ✅ Total count of events
+- ❌ Error messages if something goes wrong
+
+---
+
+## Configuration
+
+### Environment Variables
+Both scripts require these environment variables in your `.env` file:
+
+```bash
+# Required for both scripts
+MIXPANEL_USERNAME=your-service-account-username
+MIXPANEL_PASSWORD=your-service-account-password
+
+# Required for schema analyzer only
+OPENAI_API_KEY=your-openai-api-key
+```
+
+### Mixpanel Setup
+1. **Create a service account** in your Mixpanel organization
+2. **Grant appropriate permissions** (read schemas, read events)
+3. **Use the credentials** in your `.env` file
+
+### OpenAI Setup
+1. **Get an API key** from [OpenAI Platform](https://platform.openai.com/)
+2. **Add it to your `.env` file** as `OPENAI_API_KEY`
+
+---
+
+## Examples
+
+### Schema Analysis
+```bash
+# Run full schema analysis
+python mixpanel_schema_analyzer.py
+
+# Output will show:
+# - Total schemas found
+# - Entity type breakdown
+# - Event validation results
+# - Property validation results
+```
+
+### Event Fetching
+```bash
+# Get events from last 24 hours
+python mixpanel_event_fetcher.py
+
+# Get events from last week
+python mixpanel_event_fetcher.py -d 7
+
+# Get events from last month, different project
+python mixpanel_event_fetcher.py -d 30 -p 98765
+```
+
+---
+
+## Troubleshooting
+
+### Common Issues
+
+1. **"OPENAI_API_KEY environment variable not set"**
+   - Check your `.env` file has the correct variable name
+   - Ensure the file is in the project root directory
+
+2. **"MIXPANEL_USERNAME and MIXPANEL_PASSWORD environment variables must be set"**
+   - Verify your `.env` file exists and has the right credentials
+   - Check the variable names match exactly
+
+3. **"Error calling Mixpanel API"**
+   - Verify your service account has the right permissions
+   - Check your project ID is correct
+   - Ensure your credentials are valid
+
+4. **"Timeout while calling GPT API"**
+   - The script uses a 120-second timeout for large requests
+   - Check your internet connection
+   - Verify your OpenAI API key is valid
+
+### Debug Mode
+Both scripts include detailed logging to help troubleshoot issues:
+- API response status codes
+- Response content previews
+- Error details and stack traces
+
+---
+
+## Dependencies
+
+The scripts require these Python packages (see `requirements.txt`):
+
+- `requests>=2.25.0` - HTTP requests
+- `openai>=1.0.0` - OpenAI API integration
+- `python-dotenv>=0.19.0` - Environment variable loading
+
+---
+
+## Contributing
+
+To modify validation rules or add new features:
+
+1. **Edit `get_validation_config()`** in `mixpanel_schema_analyzer.py` for rule changes
+2. **Update the README** when adding new functionality
+3. **Test your changes** with both scripts before committing
+
+---
+
+## License
+
+This project is for internal use. Please ensure you have appropriate permissions to use Mixpanel and OpenAI APIs.
