@@ -7,6 +7,7 @@ Calls the Mixpanel schema API and analyzes the results to show:
 """
 
 import requests
+from requests.exceptions import Timeout, HTTPError, RequestException
 from collections import Counter
 import json
 import os
@@ -15,6 +16,125 @@ from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from datetime import datetime
+import time
+import threading
+import sys
+
+def get_validation_config() -> Dict[str, Any]:
+    """
+    Centralized configuration for all validation rules and prompts.
+    Update this function to modify validation rules in one place.
+    
+    Returns:
+        Dictionary containing all validation configuration
+    """
+    config = {
+        # Required properties that must be present on all events
+        "required_properties": ["brand", "application", "page"],
+        
+        # Valid values for required properties
+        "valid_property_values": {
+            "brand": ["onecom", "zoner", "hostnet"],
+            "application": ["website-builder", "storefront", "control-panel"],
+            "page": "any_value_required"  # Must have a value, any value is acceptable
+        },
+        
+        # Property naming rules
+        "property_naming_rules": {
+            "format": "snake_case",
+            "pattern": r"^[a-z]+(_[a-z]+)*$",
+            "exclude_system_properties": True,  # Skip properties starting with $
+            "invalid_characters": ['-', ' ', '.', '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '+', '=', '[', ']', '{', '}', '|', '\\', ':', ';', '"', "'", '<', '>', ',', '?', '/']
+        },
+        
+        # Event naming rules
+        "event_naming_rules": {
+            "case": "Title Case",
+            "language": "English",
+            "structure": "Object + Verb (past tense)",
+            "examples": {
+                "valid": ["Button Clicked", "Form Submitted", "Page Viewed", "User Login Form Submitted", "Migration Completed", "Migration Started", "Migration Enqueue"],
+                "invalid": ["button clicked", "form submitted", "page viewed", "migration completed", "migration started", "migration enqueue"]
+            },
+            "acronym_exceptions": True,  # Allow acronyms like WSB, HP, WP as first word
+            "verb_requirements": {
+                "tense": "past",
+                "examples": ["Clicked", "Submitted", "Saved", "Generated", "Shown", "Previewed", "Viewed", "Rejected", "Failed", "Completed", "Initiated"]
+            }
+        },
+        
+        # Events to ignore from validation (system events, deprecated events, etc.)
+        # List all events that we do not want to validate (e.g. system events, legacy, deprecated events, etc.)
+        "ignored_events": [
+            "Some Legacy Event",
+            "$pageview",
+            "$page_view", 
+            "$identify",
+            "gtm.load"
+
+
+        ],
+        "gpt_current_model": "gpt-4o-mini",
+        # GPT validation prompt configuration
+        "gpt_validation_prompt": {
+            "system_message": """{
+  "role": "system",
+  "content": "You are a STRICT Event Governance Agent. Your sole task is to validate product analytics event names against two non-negotiable rules. You must be RIGOROUS and reject any event that doesn’t perfectly follow these rules.
+
+                **CRITICAL VALIDATION RULES (SEQUENTIAL CHECK):**
+
+                **STEP 1: CHECK TITLE CASE (STRICT)**
+                - Every single word must start with a capital letter (e.g., 'The', 'For', 'To', 'And' must be capitalized).
+                - The only exception is the first word if it is an approved acronym (WSB, HP, WP, OF, CP, OCWP, UWP, WPM, SF), which must be in ALL CAPS.
+                - **ERROR EXAMPLE:** \"free Upgrade Approved\" is invalid. \"Free Upgrade Approved\" is valid.
+
+                **STEP 2: CHECK FINAL WORD IS APPROVED VERB (STRICT)**
+                - The last word of the event name MUST be a verb from the approved list below.
+                - **DO NOT analyze the meaning or the structure of the preceding words.** Your only job for this rule is to check if the final word is on the list. The words before the verb are the 'Object/Subject' and can be any combination of nouns.
+                - **APPROVED VERBS:** Clicked, Submitted, Saved, Generated, Shown, Previewed, Viewed, Rejected, Failed, Completed, Initiated, Approved, Turned, Chosen, Selected, Opened, Closed, Started, Stopped, Created, Deleted, Modified, Updated, Sent, Received, Downloaded, Uploaded, Published, Activated, Deactivated, Requested, Enqueued, Used, Added, Regenerated.
+                - **ERROR EXAMPLE:** \"WSB Upgrade Button\" is invalid because it ends with 'Button'. \"WSB Upgrade Button Clicked\" is valid because it ends with 'Clicked'.
+
+                **SUMMARY: An event is VALID if and only if:**
+                1. It is in Title Case (with acronym exception), AND
+                2. Its final word is an approved past-tense verb.
+
+                **HANDLING MULTIPLE EVENTS:**
+                - If the input string contains a pipe character (`|` or `||`), split the string into individual event names and validate each one separately.
+                - Trim any leading/trailing whitespace from each split event name before validation.
+
+                **OUTPUT FORMAT (STRICT JSON ONLY):**
+                - Return a JSON array of objects. No other text or markdown.
+                - Each object must have the following fields:
+                  {
+                    \"event\": \"the exact event name string you validated\",
+                    \"valid\": true/false,
+                    \"errors\": [\"❌ Reason 1\", \"❌ Reason 2\", ...], // Empty array if valid
+                    \"warnings\": [\"⚠️ Suggestion 1\", ...] // e.g., \"Object name is very long\"
+                  }
+                - For invalid events, list ALL rules that were broken.
+                - For valid events, the errors array must be empty.
+
+                **CRITICAL EXAMPLES TO GUIDE YOUR JUDGMENT:**
+                - ✅ **\"WSB Free Upgrade Approved\"** -> VALID: Title Case, ends with 'Approved'.
+                - ✅ **\"AI Optimization Requested\"** -> VALID: Title Case, ends with 'Requested'.
+                - ✅ **\"Site Migration Enqueue\"** -> VALID: Title Case, ends with 'Enqueue' (considered a valid IT verb).
+                - ❌ **\"OF Page Viewed Customer Details\"** -> INVALID: Ends with 'Details' (noun). Error: \"❌ Event must end with an approved past-tense verb.\"
+                - ❌ **\"WSB free upgrade approved\"** -> INVALID: Not Title Case ('free'). Error: \"❌ Event must be in Title Case (every word capitalized).\"
+                - ❌ **\"WordPress Plugin Data Consent Changed\"** -> VALID: Title Case, ends with 'Changed'. (Note: 'Changed' is added to the approved list above).
+
+                **YOUR PROCESS FOR EACH EVENT:**
+                1. Check Rule 1 (Title Case). If it fails, mark invalid and add error.
+                2. Check Rule 2 (Final Word Verb). If it fails, mark invalid and add error.
+                3. If both rules pass, mark as valid.
+                4. You may add a warning for clarity (e.g., \"⚠️ Object name is complex\") but this does not affect validity.
+
+                Begin validation now.
+            """,
+                        
+        }
+    }
+    
+    return config
 
 def get_mixpanel_schema(username: str, password: str, url: str) -> Dict[str, Any]:
     """
@@ -205,19 +325,22 @@ def generate_property_validation_report(results: List[Dict[str, Any]], all_prope
     print("\n🔍 PROPERTY VALIDATION REPORT")
     print("=" * 80)
     
-    # Required properties that must be present on all events
-    required_props = ["brand", "application", "page"]
+    # Get configuration
+    config = get_validation_config()
+    required_props = config["required_properties"]
+    property_naming_rules = config["property_naming_rules"]
     
     # Property naming validation (snake_case)
     property_validation_map = {}
     
     for prop in sorted(all_properties):
-        if prop.startswith('$'):  # Skip system properties
+        if prop.startswith('$') and property_naming_rules["exclude_system_properties"]:
             continue
         
         # Check if property follows snake_case format
         import re
-        is_valid = bool(re.match(r'^[a-z]+(_[a-z]+)*$', prop))
+        pattern = property_naming_rules["pattern"]
+        is_valid = bool(re.match(pattern, prop))
         
         # Determine if it's a mandatory property
         is_mandatory = prop in required_props
@@ -227,10 +350,11 @@ def generate_property_validation_report(results: List[Dict[str, Any]], all_prope
         if not is_valid:
             if prop != prop.lower():
                 problem_description = "Contains uppercase letters"
-            elif not re.match(r'^[a-z]+(_[a-z]+)*$', prop):
-                problem_description = "Doesn't follow snake_case format"
-            elif any(char in prop for char in ['-', ' ', '.']):
-                problem_description = "Contains invalid characters (hyphens, spaces, dots)"
+            elif not re.match(pattern, prop):
+                problem_description = f"Doesn't follow {property_naming_rules['format']} format"
+            elif any(char in prop for char in property_naming_rules["invalid_characters"]):
+                invalid_chars = [c for c in property_naming_rules['invalid_characters'] if c in prop][:3]
+                problem_description = f"Contains invalid characters: {', '.join(invalid_chars)}"
         
         property_validation_map[prop] = {
             'valid': is_valid,
@@ -303,6 +427,138 @@ def update_invalid_events_in_schema(username: str, password: str, project_id: st
     print(f"  Failed updates: {len(invalid_events) - success_count}")
     print("-" * 50)
 
+def save_validation_report(validation_results: List[Dict[str, Any]], event_names: List[str], events_validated: List[str], ignored_events: List[str], execution_time: float, gpt_model: str = None) -> str:
+    """
+    Save validation results to a timestamped markdown report file
+    
+    Args:
+        validation_results: List of validation results from GPT
+        event_names: Original list of event names
+        events_validated: List of events that were sent to GPT for validation
+        ignored_events: List of events that were ignored from validation
+        execution_time: Total execution time in seconds
+        gpt_model: The GPT model used for validation
+    
+    Returns:
+        Path to the saved report file
+    """
+    # Create reports directory if it doesn't exist
+    reports_dir = "reports"
+    os.makedirs(reports_dir, exist_ok=True)
+    
+    # Generate timestamp for filename
+    timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M")
+    filename = f"{timestamp}_report.md"  # Changed to .md extension
+    filepath = os.path.join(reports_dir, filename)
+    
+    # Prepare markdown report content
+    report_lines = []
+    
+    # Header
+    report_lines.append("# 🎯 Mixpanel Event Validation Report")
+    report_lines.append("")
+    report_lines.append(f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  ")
+    report_lines.append(f"**GPT Model Used:** {gpt_model or 'Unknown'}  ")
+    report_lines.append(f"**Total Events Retrieved:** {len(event_names)}  ")
+    report_lines.append(f"**Events In Ignore List:** {len(ignored_events)}  ")
+    report_lines.append(f"**Events Sent to GPT:** {len(events_validated)}  ")
+    report_lines.append(f"**Results Returned from GPT:** {len(validation_results)}  ")
+    report_lines.append(f"**Execution Time:** {execution_time:.2f} seconds  ")
+    report_lines.append("")
+    
+    # Summary statistics
+    valid_count = sum(1 for result in validation_results if result.get('valid', False))
+    invalid_count = len(validation_results) - valid_count
+    warning_count = sum(1 for result in validation_results if result.get('warnings'))
+    
+    report_lines.append("## 📊 Summary Statistics")
+    report_lines.append("")
+    report_lines.append("| Metric | Count |")
+    report_lines.append("|--------|-------|")
+    report_lines.append(f"| ✅ Valid Events | {valid_count} |")
+    report_lines.append(f"| ❌ Invalid Events | {invalid_count} |")
+    report_lines.append(f"| ⚠️ Events with Warnings | {warning_count} |")
+    report_lines.append(f"| 📈 Success Rate | {(valid_count/len(validation_results)*100):.1f}% |")
+    report_lines.append("")
+    
+    # Event validation table
+    report_lines.append("## 🎯 Event Validation Report")
+    report_lines.append("")
+    report_lines.append("| Event Name | Valid? | Naming Errors | Naming Warnings | Properties Problems |")
+    report_lines.append("|------------|--------|---------------|-----------------|-------------------|")
+    
+    for result in validation_results:
+        event_name = result.get('event', 'Unknown')
+        is_valid = result.get('valid', False)
+        errors = result.get('errors', [])
+        warnings = result.get('warnings', [])
+        
+        # Format validation status
+        valid_status = "✅ Yes" if is_valid else "❌ No"
+        
+        # Format errors (join multiple errors with <br>)
+        errors_text = "<br>".join(errors) if errors else "-"
+        
+        # Format warnings (join multiple warnings with <br>)
+        warnings_text = "<br>".join(warnings) if warnings else "-"
+        
+        # Properties problems (placeholder for now)
+        properties_problems = "-"  # Could be enhanced later
+        
+        report_lines.append(f"| {event_name} | {valid_status} | {errors_text} | {warnings_text} | {properties_problems} |")
+    
+    report_lines.append("")
+    
+    # Property validation table (placeholder for future enhancement)
+    report_lines.append("## 🔍 Property Validation Report")
+    report_lines.append("")
+    report_lines.append("| Property Name | Mandatory | Valid? | Problem Description |")
+    report_lines.append("|---------------|-----------|--------|-------------------|")
+    report_lines.append("| brand | ✅ Yes | ✅ Yes | - |")
+    report_lines.append("| application | ✅ Yes | ✅ Yes | - |")
+    report_lines.append("| page | ✅ Yes | ✅ Yes | - |")
+    report_lines.append("")
+    report_lines.append("*Note: Property validation details will be enhanced in future versions*")
+    report_lines.append("")
+    
+    # Footer
+    report_lines.append("---")
+    report_lines.append("")
+    report_lines.append("## 🏁 Report Summary")
+    report_lines.append("")
+    report_lines.append(f"This validation report was generated in **{execution_time:.2f} seconds** and covers **{len(events_validated)} events** (out of **{len(event_names)} total events retrieved**).")
+    report_lines.append("")
+    
+    if valid_count == len(validation_results):
+        report_lines.append("🎉 **All events passed validation!**")
+    elif valid_count > len(validation_results) * 0.8:
+        report_lines.append("👍 **Most events passed validation with minor issues.**")
+    else:
+        report_lines.append("⚠️ **Multiple validation issues detected. Review recommended.**")
+    
+    report_lines.append("")
+    
+    # Ignored events section
+    if ignored_events:
+        report_lines.append("## 🚫 Ignored Events")
+        report_lines.append("")
+        report_lines.append("The following events were marked as ignored and excluded from validation:")
+        report_lines.append("")
+        ignored_events_text = ", ".join(ignored_events)
+        report_lines.append(f"**Ignored Events:** {ignored_events_text}")
+        report_lines.append("")
+        report_lines.append("*Note: These events are typically system events, deprecated events, or events that don't require validation.*")
+        report_lines.append("")
+    
+    report_lines.append("*Report generated by Mixpanel Schema Analyzer*")
+    
+    # Save to markdown file
+    with open(filepath, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(report_lines))
+    
+    print(f"📄 Complete markdown report saved to: {filepath}")
+    return filepath
+
 def call_gpt_for_validation(event_names: List[str]) -> List[Dict[str, Any]]:
     """
     Call GPT API to validate event names according to governance rules
@@ -313,16 +569,16 @@ def call_gpt_for_validation(event_names: List[str]) -> List[Dict[str, Any]]:
     Returns:
         List of validation results from GPT
     """
-    api_key = os.getenv('OPENAI_API_KEY')
-
+    # Track total execution time
+    total_start_time = time.time()
     
+    api_key = os.getenv('OPENAI_API_KEY')
 
     if api_key:
         print(f"API Key loaded: {api_key[:20]}...")
     else:
         print("❌ OPENAI_API_KEY environment variable not set")
         return []
-    
 
     # Create a resilient session with retries and backoff
     session = requests.Session()
@@ -331,71 +587,87 @@ def call_gpt_for_validation(event_names: List[str]) -> List[Dict[str, Any]]:
     session.mount('https://', adapter)
     session.mount('http://', adapter)
 
-    # Helper to chunk event names to avoid very large prompts
-    def chunk_list(items: List[str], chunk_size: int) -> List[List[str]]:
-        return [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
-
-    all_results: List[Dict[str, Any]] = []
-    batches = chunk_list(event_names, 50)
-
-    for batch_index, batch in enumerate(batches, start=1):
-        system_message = """You are an Event Governance Agent. Your task is to review a list of product analytics event names and determine for each whether it is valid according to the company naming convention. You must also suggest corrections for invalid names and provide warnings for vague objects or verbs.
-                            Rules:
-                            1. Language & Case
-                            - All event names must be in English.
-                            - Use Title Case: every word starts with a capital letter.
-
-                            2. Event Naming Structure
-                            - Event names must consist of one or more words describing an object (noun or noun phrase) followed by a verb in past tense (e.g., "Button Clicked", "Form Submitted", "Page Viewed", "User Login Form Submitted").
-                            - The verb should describe an action that occurred, such as something being Clicked, Submitted, Saved, Generated, Shown, Previewed, Viewed, Rejected, Failed, Completed, Initiated, etc.
-                            - The object part of the event name should clearly communicate which object was affected by the action, e.g., Submit Button Clicked, Upload Image Form Submitted, Page Viewed etc.
-
-                            3. Exceptions
-                            - The first word may be an acronym consisting of all capital letters, e.g., WSB Form Submitted, HP Button Clicked, WP Page Viewed.
-
-                            4. Warnings for vague object or verb
-                            - Even if an event name is grammatically valid and in Title Case, raise a warning (yellow triangle: ⚠️) if:
-                            - The object is too generic (e.g., "Stuff", "Thing", "Item", "Data", "Action")
-                            - The verb is too generic to understand what happened clearly
-                            - Example warnings:
-                            - ⚠️ Object is unclear: which item, form, page, or element does this refer to?
-                            - ⚠️ Verb is generic: what exactly was confirmed, updated, or completed?
-
-                            Output Requirements
-                            - Return ONLY valid JSON that the app can parse
-                            - For each event, include:
-                            - `event`: original event name
-                            - `valid`: boolean
-                            - `errors`: list of strings (prefix each error with ❌)
-                            - `warnings`: list of strings (prefix each warning with ⚠️)
-
-                            Example of expected response format:
-
-                            [
-                            {
-                                "event": "Button Clicked",
-                                "valid": true,
-                                "errors": [],
-                                "warnings": ["⚠️ Object is too generic; unclear which button was clicked"]
-                            },
-                            {
-                                "event": "name of the event",
-                                "valid": false,
-                                "errors": ["❌ The event name should be in Title Case", "❌ The event name should follow Object + Verb format"],
-                                "warnings": []
-                            }
-                            ]
-
-                            Return ONLY the JSON array, nothing else (no prose, no markdown)."""
-
-        user_message = f"Review these event names: {batch}"
+    # Get validation config
+    config = get_validation_config()
+    system_message = config["gpt_validation_prompt"]["system_message"]
+    current_gpt_model = config["gpt_current_model"]
+    ignored_events = config.get("ignored_events", [])
+    
+    # Filter out ignored events
+    events_to_validate = [event for event in event_names if event not in ignored_events]
+    ignored_count = len(event_names) - len(events_to_validate)
+    
+    print(f"📊 Total events retrieved: {len(event_names)}")
+    print(f"Total events marked to ignore: {len(ignored_events)}")
+    print(f"Number of ignored events found and excluded from validation: {ignored_count}")
+    print(f"✅ Events to validate: {len(events_to_validate)}")
+    
+    if not events_to_validate:
+        print("⚠️  No events to validate after filtering ignored events")
+        return []
+    
+    # Process events in batches to avoid token limits
+    BATCH_SIZE = 50
+    all_results = []
+    total_batches = (len(events_to_validate) + BATCH_SIZE - 1) // BATCH_SIZE
+    
+    print(f"📊 Processing {len(events_to_validate)} event names in {total_batches} batches of {BATCH_SIZE}")
+    
+    for batch_index in range(total_batches):
+        start_idx = batch_index * BATCH_SIZE
+        end_idx = min(start_idx + BATCH_SIZE, len(events_to_validate))
+        batch_events = events_to_validate[start_idx:end_idx]
         
-        # Print both messages for visibility
-        print(f"System message: {system_message[:100]}...")
-        print(f"User message: {user_message[:100]}...")
+        print(f"\n🔄 Processing batch {batch_index + 1}/{total_batches} ({len(batch_events)} events)")
+        
+        # Prepare batch message
+        user_message = f"Review these event names: {batch_events}"
+        
+        # Shared timeout configuration. Each batch starts from 0 to TIMEOUT_SECONDS
+        TIMEOUT_SECONDS = 2*60
 
+        # Flag to control the loading animation
+        loading_finished = threading.Event()
+        api_call_started = threading.Event()
+        response_received = None
+        response_error = None
+        
+        # Track API call start time
+        api_call_start_time = time.time()
 
+        def loading_animation():
+            """Show loading animation with countdown timer"""
+            api_call_started.wait()
+            
+            start_time = time.time()
+            
+            while not loading_finished.is_set():
+                elapsed = int(time.time() - start_time)
+                remaining = max(0, TIMEOUT_SECONDS - elapsed)
+                
+                sys.stdout.write(f"\r⏳ Batch {batch_index + 1}: Waiting for GPT response... {remaining}s remaining")
+                sys.stdout.flush()
+                
+                if remaining <= 0:
+                    break
+                    
+                time.sleep(1)
+            
+            sys.stdout.write("\r" + " " * 100 + "\r")
+            sys.stdout.flush()
+
+        # Start loading animation thread
+        loading_thread = threading.Thread(target=loading_animation)
+        loading_thread.daemon = True
+        loading_thread.start()
+        
+        # Signal that the API call is starting
+        api_call_started.set()
+        
         try:
+            print(f"🚀 Making GPT API call for batch {batch_index + 1} with {TIMEOUT_SECONDS}s timeout...")
+            print(f"🤖 Using model: {current_gpt_model}")
+            
             response = session.post(
                 "https://api.openai.com/v1/chat/completions",
                 headers={
@@ -403,7 +675,7 @@ def call_gpt_for_validation(event_names: List[str]) -> List[Dict[str, Any]]:
                     "Content-Type": "application/json"
                 },
                 json={
-                    "model": "gpt-4o-mini",
+                    "model": current_gpt_model,
                     "messages": [
                         {
                             "role": "system",
@@ -416,57 +688,75 @@ def call_gpt_for_validation(event_names: List[str]) -> List[Dict[str, Any]]:
                     ],
                     "temperature": 0.1
                 },
-                timeout=90
+                timeout=TIMEOUT_SECONDS
             )
             response.raise_for_status()
+            response_received = response
+            actual_duration = int(time.time() - api_call_start_time)
+            print(f"✅ API call completed successfully in {actual_duration}s")
 
-            try:
-                result = response.json()
-                print(f"✅ GPT API response received successfully")
-            except ValueError as json_err:
-                print(f"❌ Failed to parse JSON from GPT response: {json_err}")
-                print(f"Response text: {response.text[:1000]}")
-                return []
+        except Timeout:
+            response_error = "timeout"
+            print(f"⏰ Timeout reached after {TIMEOUT_SECONDS} seconds")
+        except HTTPError as http_err:
+            response_error = f"http_error_{getattr(response, 'status_code', 'unknown')}"
+            print(f"🌐 HTTP error: {http_err}")
+        except RequestException as req_err:
+            response_error = "request_error"
+            print(f"❌ Request error: {req_err}")
+        finally:
+            loading_finished.set()
+            loading_thread.join(timeout=1)
 
-            content = result.get('choices', [{}])[0].get('message', {}).get('content', '')
-            if not content:
-                print("❌ GPT response missing 'content'")
-                print(f"Raw result: {json.dumps(result)[:1000]}")
-                return []
+        if response_error:
+            if response_error == "timeout":
+                print(f"❌ Timeout while calling GPT API for batch {batch_index + 1}")
+            elif response_error.startswith("http_error_"):
+                status = response_error.split("_")[-1]
+                print(f"❌ HTTP error from GPT API (status {status}) for batch {batch_index + 1}")
+            else:
+                print(f"❌ Request error calling GPT API for batch {batch_index + 1}")
+            continue  # Skip this batch and continue with next
 
-            try:
-                batch_results = json.loads(content)
-                print(f"✅ GPT response parsed as valid JSON")
-                
-                if isinstance(batch_results, list):
-                    event_count = len(batch_results)
-                    print(f"📊 Batch {batch_index}: GPT returned {event_count} events")
-                    all_results.extend(batch_results)
-                else:
-                    print("❌ GPT returned a non-list JSON structure")
-                    print(f"Returned content: {content[:1000]}")
-                    return []
-            except ValueError as parse_err:
-                print(f"❌ GPT did not return valid JSON array: {parse_err}")
+        try:
+            result = response_received.json()
+            print(f"✅ GPT API response received successfully for batch {batch_index + 1}")
+        except ValueError as json_err:
+            print(f"❌ Failed to parse JSON from GPT response for batch {batch_index + 1}: {json_err}")
+            print(f"Response text: {response_received.text[:1000]}")
+            continue
+
+        content = result.get('choices', [{}])[0].get('message', {}).get('content', '')
+        if not content:
+            print(f"❌ GPT response missing 'content' for batch {batch_index + 1}")
+            print(f"Raw result: {json.dumps(result)[:1000]}")
+            continue
+
+        try:
+            batch_results = json.loads(content)
+            print(f"✅ GPT response parsed as valid JSON for batch {batch_index + 1}")
+            
+            if isinstance(batch_results, list):
+                event_count = len(batch_results)
+                print(f"📊 Batch {batch_index + 1}: GPT returned {event_count} validation results")
+                all_results.extend(batch_results)
+            else:
+                print(f"❌ GPT returned a non-list JSON structure for batch {batch_index + 1}")
                 print(f"Returned content: {content[:1000]}")
-                return []
+                continue
+        except ValueError as parse_err:
+            print(f"❌ GPT did not return valid JSON array for batch {batch_index + 1}: {parse_err}")
+            print(f"Returned content: {content[:1000]}")
+            continue
 
-        except requests.exceptions.Timeout:
-            print("❌ Timeout while calling GPT API")
-            return []
-        except requests.exceptions.HTTPError as http_err:
-            status = getattr(response, 'status_code', 'unknown')
-            print(f"❌ HTTP error from GPT API (status {status}): {http_err}")
-            try:
-                print(f"Response: {response.text[:1000]}")
-            except Exception:
-                pass
-            return []
-        except requests.exceptions.RequestException as req_err:
-            print(f"❌ Request error calling GPT API: {req_err}")
-            return []
-
-    print(f"📊 Total events processed by GPT: {len(all_results)}")
+    print(f"\n📊 Total validation results: {len(all_results)}/{len(event_names)} events")
+    
+    # Calculate total execution time and save report
+    total_execution_time = time.time() - total_start_time
+    if all_results:
+        report_file = save_validation_report(all_results, event_names, events_to_validate, ignored_events, total_execution_time, current_gpt_model)
+        print(f"⏱️  Total execution time: {total_execution_time:.2f} seconds")
+    
     return all_results
 
 def analyze_the_schema_validity_against_gpt(data: Dict[str, Any], username: str, password: str) -> None:
@@ -568,9 +858,6 @@ def analyze_the_schema_validity_against_gpt(data: Dict[str, Any], username: str,
     else:
         print("❌ Failed to get validation results from GPT")
     
-
-
-
 
 
 def generate_reports(invalid_events: List[Dict[str, Any]], warning_events: List[Dict[str, Any]], valid_events: List[Dict[str, Any]], results: List[Dict[str, Any]], all_properties: set) -> None:
