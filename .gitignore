@@ -1,2 +1,53 @@
-.env
+
+
+# -----------------------
+# Python
+# -----------------------
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.py.class
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+*.env
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Logs and temp files
+*.log
+*.pot
+*.mo
+*.swp
+.DS_Store
+Thumbs.db
+
+# -----------------------
+# IDE / Editor settings
+# -----------------------
+
+# VS Code / Cursor
+.vscode/
+.cursor/
+*.code-workspace
+.settings.json
+
+# PyCharm / JetBrains
+.idea/
+*.iml
+
+# -----------------------
+# Environment / secrets
+# -----------------------
+*.env
+.env.*
+
 reports/

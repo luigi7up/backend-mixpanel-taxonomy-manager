@@ -152,7 +152,8 @@ def get_mixpanel_schema(username: str, password: str, url: str) -> Dict[str, Any
         response = requests.get(
             url,
             auth=(username, password),
-            headers={'Content-Type': 'application/json'}
+            headers={'Content-Type': 'application/json'},
+            timeout=120
         )
         response.raise_for_status()
         return response.json()
@@ -624,7 +625,7 @@ def call_gpt_for_validation(event_names: List[str]) -> List[Dict[str, Any]]:
         user_message = f"Review these event names: {batch_events}"
         
         # Shared timeout configuration. Each batch starts from 0 to TIMEOUT_SECONDS
-        TIMEOUT_SECONDS = 2*60
+        TIMEOUT_SECONDS = 4*60
 
         # Flag to control the loading animation
         loading_finished = threading.Event()
@@ -759,7 +760,7 @@ def call_gpt_for_validation(event_names: List[str]) -> List[Dict[str, Any]]:
     
     return all_results
 
-def analyze_the_schema_validity_against_gpt(data: Dict[str, Any], username: str, password: str) -> None:
+def analyze_the_schema_validity_against_gpt(data: Dict[str, Any], username: str, password: str, project_id: str) -> None:
     """
     Analyze the schema data by calling the GPT API, retrieve GPT validation as JSON and then update the schema with the new description that contains errors and warnings
     
@@ -850,7 +851,7 @@ def analyze_the_schema_validity_against_gpt(data: Dict[str, Any], username: str,
         # Update Schema for invalid events
         if invalid_events:
             # Extract project ID from the URL (assuming it's in the format /projects/{id}/schemas)
-            project_id = "3751140"  # Hardcoded for now, could be extracted from URL
+            # project_id is now passed as a parameter
             update_invalid_events_in_schema(username, password, project_id, invalid_events)
         
         # Generate comprehensive reports
@@ -886,7 +887,8 @@ def main():
     # Configuration
     username = os.getenv('MIXPANEL_USERNAME')
     password = os.getenv('MIXPANEL_PASSWORD')
-    mixpanel_schema_url = "https://eu.mixpanel.com/api/app/projects/3751140/schemas"
+    project_id = os.getenv('MIXPANEL_PROJECT_ID')
+    mixpanel_schema_url = f"https://eu.mixpanel.com/api/app/projects/{project_id}/schemas"
     
 
     print("Mixpanel Schema Analyzer")
@@ -898,7 +900,7 @@ def main():
     
     if data:
         # Analyze the results
-        analyze_the_schema_validity_against_gpt(data, username, password)
+        analyze_the_schema_validity_against_gpt(data, username, password, project_id)
     else:
         print("Failed to retrieve data from API")
         return

@@ -1,4 +1,82 @@
-# Mixpanel Schema Analysis & Event Fetching Tools
+
+
+# Overview
+
+This repository provides an API backend consumed by our Events Manager frontend. The backend fetches events from Mixpanel Lexicon, validates them against our taxonomy rules (both regex-style checks and LLM validation), and returns all events with their validation status. It started as two standalone scripts (the schema analyzer and the schema manager) and evolved into a deployable FastAPI service so the frontend can request fresh validation results on demand.
+
+
+# API Service
+
+A FastAPI service exposes the analyzer as an HTTP endpoint for use from your Vue app.
+
+### Run locally
+
+```bash
+pip install -r requirements.txt
+uvicorn api_service:app --host 0.0.0.0 --port 8000 --reload
+```
+
+Ensure `.env` has `MIXPANEL_USERNAME`, `MIXPANEL_PASSWORD`, `MIXPANEL_PROJECT_ID`, and `OPENAI_API_KEY`.
+
+If requests can take 2–3 minutes, consider:
+- Running Uvicorn with higher timeouts (client/proxy dependent):
+  ```bash
+  uvicorn api_service:app --host 0.0.0.0 --port 8000 --reload --timeout-keep-alive 300
+  ```
+- Configuring your reverse proxy (e.g., Nginx `proxy_read_timeout 300;`) if you front this service.
+
+### Endpoint
+
+- `GET /analyze`
+  - Query params:
+    - `project_id` (optional): override `MIXPANEL_PROJECT_ID`
+    - `include_dollar_events` (optional, default false)
+  - Response example:
+
+```json
+[
+  {
+    "event": "Name of the event",
+    "status": "valid|warning|invalid",
+    "valid": true,
+    "naming_issues": ["Not Title Case", "Event should end with approved verb"],
+    "naming_warnings": [],
+    "properties_issues": {
+      "application": "There should be application property on every event",
+      "brand": "The brand is not from the allowed list: zoner, hostnet..."
+    },
+    "description": "Lexicon description...",
+    "owner": "team-or-owner"
+  }
+]
+```
+
+Update allowed CORS origins in `api_service.py` for your Vue app domain.
+
+## Dependencies
+
+See `requirements.txt` for full list, including FastAPI and Uvicorn to run the API.
+
+---
+
+## Contributing
+
+To modify validation rules or add new features:
+
+1. **Edit `get_validation_config()`** in `mixpanel_schema_analyzer.py` for rule changes
+2. **Update the README** when adding new functionality
+3. **Test your changes** with both scripts before committing
+
+
+
+
+# Python scripts 
+
+## How to run the scripts
+1. **`python3 mixpanel_schema_analyzer.py`** - Analyzes Mixpanel schema data and validates event naming conventions using GPT
+2. **`python3 mixpanel_event_fetcher.py`** - Fetches recent ingested events from Mixpanel using the Query API
+
+## Mixpanel Schema Analysis & Event Fetching Tools
 
 This repository contains two Python scripts for working with Mixpanel data:
 
@@ -213,25 +291,6 @@ Both scripts include detailed logging to help troubleshoot issues:
 
 ---
 
-## Dependencies
-
-The scripts require these Python packages (see `requirements.txt`):
-
-- `requests>=2.25.0` - HTTP requests
-- `openai>=1.0.0` - OpenAI API integration
-- `python-dotenv>=0.19.0` - Environment variable loading
-
----
-
-## Contributing
-
-To modify validation rules or add new features:
-
-1. **Edit `get_validation_config()`** in `mixpanel_schema_analyzer.py` for rule changes
-2. **Update the README** when adding new functionality
-3. **Test your changes** with both scripts before committing
-
----
 
 ## License
 
