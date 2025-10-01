@@ -51,3 +51,8 @@ Thumbs.db
 .env.*
 
 reports/
+
+.cache/*
+fetch_result/*
+schemas-downloads/*
+reports/*
