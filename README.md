@@ -11,8 +11,17 @@ A FastAPI service exposes the analyzer as an HTTP endpoint for use from your Vue
 
 ### Run locally
 
+Install requirements
 ```bash
-pip install -r requirements.txt
+cd project_folder
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+````
+
+Run the FastAPI
+
+```bash
 uvicorn api_service:app --host 0.0.0.0 --port 8000 --reload
 ```
 
