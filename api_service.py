@@ -167,7 +167,7 @@ def analyze(
 
     # Serve from cache unless bypass requested
     if bypass_cache:
-        print(f"[analyze] Bypassing cache for key={cache_key}")
+        print(f"⚠️ [analyze] Bypassing cache for key={cache_key}")
     else:
         cached_payload = _cache.get(cache_key)
         if cached_payload is not None:
