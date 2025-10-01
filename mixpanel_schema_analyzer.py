@@ -115,12 +115,14 @@ def get_validation_config() -> Dict[str, Any]:
                 - For valid events, the errors array must be empty.
 
                 **CRITICAL EXAMPLES TO GUIDE YOUR JUDGMENT:**
-                - ✅ **\"WSB Free Upgrade Approved\"** -> VALID: Title Case, ends with 'Approved'.
-                - ✅ **\"AI Optimization Requested\"** -> VALID: Title Case, ends with 'Requested'.
-                - ✅ **\"Site Migration Enqueue\"** -> VALID: Title Case, ends with 'Enqueue' (considered a valid IT verb).
+                - ✅ **\"WSB Free Upgrade Approved\"** -> VALID: Title Case, ends with a past tense verb 'Approved'.
+                - ✅ **\"AI Optimization Requested\"** -> VALID: Title Case, ends with a past tense verb 'Requested'.
+                - ❌ **\"Site Migration Enqueue\"** -> INVALID: Title Case, ends with 'Enqueue' which is not a ver in past tense
                 - ❌ **\"OF Page Viewed Customer Details\"** -> INVALID: Ends with 'Details' (noun). Error: \"❌ Event must end with an approved past-tense verb.\"
                 - ❌ **\"WSB free upgrade approved\"** -> INVALID: Not Title Case ('free'). Error: \"❌ Event must be in Title Case (every word capitalized).\"
                 - ❌ **\"WordPress Plugin Data Consent Changed\"** -> VALID: Title Case, ends with 'Changed'. (Note: 'Changed' is added to the approved list above).
+                - ❌ **\"WSB Upgrade Button\"** -> INVALID: Title Case, ends with 'Button' which is not a past tense verb.
+                - ❌ **\"Product Added To Cart\"** -> INVALID: Title Case, ends with 'Cart' which is not a past tense verb.
 
                 **YOUR PROCESS FOR EACH EVENT:**
                 1. Check Rule 1 (Title Case). If it fails, mark invalid and add error.
