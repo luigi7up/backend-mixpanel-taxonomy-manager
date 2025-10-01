@@ -9,12 +9,16 @@ Endpoint:
 """
 
 import os
+import time
+import json
+from hashlib import sha256
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from dotenv import load_dotenv
+from diskcache import Cache
 
 # Reuse logic from existing analyzer
 from mixpanel_schema_analyzer import (
@@ -25,6 +29,11 @@ from mixpanel_schema_analyzer import (
 
 
 app = FastAPI(title="Mixpanel Schema Analysis API")
+
+# Response cache for GET /analyze
+_CACHE_DIR = os.getenv("ANALYZE_CACHE_DIR", ".cache/api_analyze")
+_CACHE_TTL_SECONDS_DEFAULT = int(os.getenv("ANALYZE_CACHE_TTL_SECONDS", "3600"))
+_cache: Cache = Cache(_CACHE_DIR)
 
 # Allow CORS for front-end apps (adjust origins as needed)
 app.add_middleware(
@@ -131,6 +140,8 @@ def _status_from_validation(valid: bool, warnings: List[str]) -> str:
 def analyze(
     project_id: Optional[str] = Query(None, description="Mixpanel project ID"),
     include_dollar_events: bool = Query(False, description="Whether to include $-prefixed events in validation"),
+    bypass_cache: bool = Query(False, description="Bypass response cache and force fresh analysis"),
+    cache_ttl_seconds: Optional[int] = Query(None, description="Override cache TTL (seconds) for this request"),
 ):
     """Fetch schemas from Mixpanel, validate names via GPT, and return normalized results."""
     load_dotenv()
@@ -144,6 +155,29 @@ def analyze(
         raise HTTPException(status_code=400, detail="Missing MIXPANEL credentials or project_id")
 
     schema_url = f"https://eu.mixpanel.com/api/app/projects/{project_id}/schemas"
+
+    # Build a cache key based on request parameters
+    # Keep key stable even if order of params changes
+    cache_key_base = {
+        "project_id": project_id,
+        "include_dollar_events": include_dollar_events,
+    }
+    cache_key_str = json.dumps(cache_key_base, sort_keys=True)
+    cache_key = f"analyze:{sha256(cache_key_str.encode('utf-8')).hexdigest()}"
+
+    # Serve from cache unless bypass requested
+    if bypass_cache:
+        print(f"[analyze] Bypassing cache for key={cache_key}")
+    else:
+        cached_payload = _cache.get(cache_key)
+        if cached_payload is not None:
+            ts = cached_payload.get("cache_timestamp") if isinstance(cached_payload, dict) else None
+            age = int(time.time()) - int(ts) if ts else None
+            age_str = f", age={age}s" if age is not None else ""
+            print(f"✅ [analyze] Cache hit for key={cache_key}{age_str}")
+            return cached_payload
+        else:
+            print(f"⚡ [analyze] Cache miss for key={cache_key}")
     data = get_mixpanel_schema(username, password, schema_url)
     if not data or "results" not in data:
         raise HTTPException(status_code=502, detail="Failed to retrieve schemas from Mixpanel")
@@ -169,7 +203,7 @@ def analyze(
     }
 
     # Build normalized response
-    response: List[Dict[str, Any]] = []
+    response_items: List[Dict[str, Any]] = []
     for schema in results:
         event_name = schema.get("name", "")
         if not event_name or (not include_dollar_events and event_name.startswith("$")):
@@ -196,7 +230,7 @@ def analyze(
             else ("warning" if naming_warnings else "valid")
         )
 
-        response.append(
+        response_items.append(
             {
                 "event": event_name,
                 "status": status,
@@ -209,7 +243,18 @@ def analyze(
             }
         )
 
-    return response
+    # Build payload with a top-level cache timestamp
+    payload: Dict[str, Any] = {
+        "cache_timestamp": int(time.time()),
+        "data": response_items,
+    }
+
+    # Store response in cache with TTL
+    ttl = cache_ttl_seconds if cache_ttl_seconds is not None else _CACHE_TTL_SECONDS_DEFAULT
+    _cache.set(cache_key, payload, expire=max(0, int(ttl)))
+    print(f"[analyze] Stored fresh response in cache key={cache_key}, ttl={ttl}s")
+
+    return payload
 
 
 if __name__ == "__main__":

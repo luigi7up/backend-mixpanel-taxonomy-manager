@@ -40,6 +40,8 @@ If requests can take 2–3 minutes, consider:
   - Query params:
     - `project_id` (optional): override `MIXPANEL_PROJECT_ID`
     - `include_dollar_events` (optional, default false)
+    - `bypass_cache` (optional, default false): if true, skips the response cache and forces fresh computation
+    - `cache_ttl_seconds` (optional): override cache TTL for this request (in seconds)
   - Response example:
 
 ```json
@@ -61,6 +63,31 @@ If requests can take 2–3 minutes, consider:
 ```
 
 Update allowed CORS origins in `api_service.py` for your Vue app domain.
+
+### Response caching
+
+The API caches the JSON returned by `GET /analyze` to reduce repeated OpenAI validation calls.
+
+- Default cache directory: `.cache/api_analyze` (override with env `ANALYZE_CACHE_DIR`)
+- Default TTL: `3600` seconds (override with env `ANALYZE_CACHE_TTL_SECONDS`)
+- Per-request overrides:
+  - `?bypass_cache=true` forces a fresh run
+  - `?cache_ttl_seconds=600` sets TTL for this response only
+
+Every response item includes a `cache_timestamp` (epoch seconds) so the client can decide when to bypass the cache.
+
+Examples:
+
+```bash
+# Default cached response
+curl 'http://localhost:8000/analyze'
+
+# Force bypass
+curl 'http://localhost:8000/analyze?bypass_cache=true'
+
+# Set a custom TTL for this response (10 minutes)
+curl 'http://localhost:8000/analyze?cache_ttl_seconds=600'
+```
 
 ## Dependencies
 
